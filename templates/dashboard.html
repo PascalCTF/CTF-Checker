@@ -19,14 +19,13 @@
 {% endblock %}
 
 {% block content %}
-<div class="container py-4">
+<div class="container py-4 dashboard">
     <div class="d-flex justify-content-between align-items-center mb-4">
         <div>
             <h1 class="display-6 fw-bold">
-                <i class="fas fa-tachometer-alt me-2"></i>
-                Dashboard
+                Operations overview
             </h1>
-            <p class="text-muted">Monitor and manage your CTF checkers</p>
+            <p class="text-muted">Your challenges, at a glance. Track results and keep every checker in view.</p>
         </div>
         <div>
             <a href="{{ url_for('add_checker') }}" class="btn btn-primary">
@@ -41,14 +40,14 @@
     </div>
 
     <!-- Statistics Cards -->
-    <div class="row g-4 mb-5">
+    <div class="row g-3 mb-4 metrics">
         <div class="col-md-3">
             <div class="card bg-primary text-white">
                 <div class="card-body">
                     <div class="d-flex align-items-center">
                         <div class="flex-grow-1">
                             <h5 class="card-title">Total Checkers</h5>
-                            <h2 class="mb-0">{{ checkers|length }}</h2>
+                            <h2 class="mb-0" id="total-count">{{ checkers|length }}</h2>
                         </div>
                         <i class="fas fa-list fa-2x opacity-75"></i>
                     </div>
@@ -61,7 +60,7 @@
                     <div class="d-flex align-items-center">
                         <div class="flex-grow-1">
                             <h5 class="card-title">Active</h5>
-                            <h2 class="mb-0">{{ checkers|selectattr('is_active')|list|length }}</h2>
+                            <h2 class="mb-0" id="active-count">{{ checkers|selectattr('is_active')|list|length }}</h2>
                         </div>
                         <i class="fas fa-play fa-2x opacity-75"></i>
                     </div>
@@ -74,7 +73,7 @@
                     <div class="d-flex align-items-center">
                         <div class="flex-grow-1">
                             <h5 class="card-title">Success Rate</h5>
-                            <h2 class="mb-0">
+                            <h2 class="mb-0" id="success-rate">
                                 {% set successful = checkers|selectattr('last_status', 'equalto', 'success')|list|length %}
                                 {% if checkers|length > 0 %}
                                     {{ "%.0f"|format((successful / checkers|length) * 100) }}%
@@ -93,10 +92,10 @@
                 <div class="card-body">
                     <div class="d-flex align-items-center">
                         <div class="flex-grow-1">
-                            <h5 class="card-title">Last Update</h5>
+                            <h5 class="card-title">Scheduler cycle</h5>
                             <h2 class="mb-0" id="last-update">
                                 <i class="fas fa-sync fa-spin me-1"></i>
-                                Loading...
+                                Not reported yet
                             </h2>
                         </div>
                         <i class="fas fa-clock fa-2x opacity-75"></i>
@@ -106,6 +105,10 @@
         </div>
     </div>
 
+    <div class="monitor-bar mb-3">
+        <span><span class="live-dot"></span> Auto-refresh every 30 seconds</span>
+        <span id="refresh-state" role="status" aria-live="polite">Connecting…</span>
+    </div>
     <!-- Checkers List -->
     {% if checkers %}
         <div class="card">
@@ -118,6 +121,11 @@
                     <i class="fas fa-sync-alt me-1"></i>
                     Refresh
                 </button>
+            </div>
+            <div class="filter-bar">
+                <label class="search-field"><span class="visually-hidden">Search checkers</span><input id="checker-search" class="form-control" type="search" placeholder="Search checkers…"></label>
+                <label><span class="visually-hidden">Filter status</span><select id="status-filter" class="form-select"><option value="all">All statuses</option><option value="success">Success</option><option value="failure">Failure</option><option value="error">Error</option><option value="pending">Pending</option><option value="inactive">Inactive</option></select></label>
+                <span id="visible-count" class="text-muted small"></span>
             </div>
             <div class="card-body p-0">
                 <div class="table-responsive">
@@ -133,13 +141,11 @@
                         </thead>
                         <tbody id="checkers-table">
                             {% for checker in checkers %}
-                            <tr data-checker-id="{{ checker.id }}">
+                            <tr data-checker-id="{{ checker.id }}" data-name="{{ checker.name|lower }}" data-status="{{ checker.last_status }}" data-active="{{ 'true' if checker.is_active else 'false' }}">
                                 <td>
                                     <span class="status-indicator status-{{ checker.last_status }}"></span>
                                     <span class="status-text">{{ checker.last_status|title }}</span>
-                                    {% if not checker.is_active %}
-                                        <small class="text-muted">(Inactive)</small>
-                                    {% endif %}
+                                    <small class="inactive-label text-muted" {% if checker.is_active %}hidden{% endif %}>(Inactive)</small>
                                 </td>
                                 <td>
                                     <strong>{{ checker.name }}</strong>
@@ -174,25 +180,25 @@
                                 </td>
                                 <td>
                                     <div class="btn-group btn-group-sm">
-                                        <a href="{{ url_for('toggle_checker', checker_id=checker.id) }}" 
+                                        <form method="post" action="{{ url_for('toggle_checker', checker_id=checker.id) }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button type="submit"
                                            class="btn btn-outline-{{ 'success' if not checker.is_active else 'secondary' }}"
-                                           title="{{ 'Activate' if not checker.is_active else 'Deactivate' }}">
+                                           title="{{ 'Activate' if not checker.is_active else 'Deactivate' }}" aria-label="{{ 'Activate' if not checker.is_active else 'Deactivate' }} checker">
                                             <i class="fas fa-{{ 'play' if not checker.is_active else 'pause' }}"></i>
-                                        </a>
-                                        <a href="{{ url_for('checker_details', checker_id=checker.id) }}" 
+                                        </button></form>
+                                        <a href="{{ url_for('checker_details', checker_id=checker.id) }}"
                                            class="btn btn-outline-warning"
-                                           title="Edit">
+                                           title="Edit" aria-label="Edit checker">
                                             <i class="fas fa-edit"></i>
                                         </a>
-                                        <button class="btn btn-outline-info" onclick="showCheckerDetails({{ checker.id }})" title="View Details">
+                                        <button class="btn btn-outline-info" onclick="showCheckerDetails({{ checker.id }})" title="View Details" aria-label="View checker output">
                                             <i class="fas fa-eye"></i>
                                         </button>
-                                        <a href="{{ url_for('delete_checker', checker_id=checker.id) }}" 
+                                        <form method="post" action="{{ url_for('delete_checker', checker_id=checker.id) }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button type="submit"
                                            class="btn btn-outline-danger"
                                            onclick="return confirm('Are you sure you want to delete this checker?')"
-                                           title="Delete">
+                                           title="Delete" aria-label="Delete checker">
                                             <i class="fas fa-trash"></i>
-                                        </a>
+                                        </button></form>
                                     </div>
                                 </td>
                             </tr>
@@ -202,11 +208,12 @@
                 </div>
             </div>
         </div>
+        <p id="no-matches" class="text-center text-muted py-4" hidden>No checkers match these filters.</p>
     {% else %}
-        <div class="text-center py-5">
+        <div class="empty-state text-center py-5">
             <i class="fas fa-plus-circle fa-5x text-muted mb-4"></i>
             <h3>No Checkers Yet</h3>
-            <p class="text-muted mb-4">Get started by adding your first CTF checker</p>
+            <p class="text-muted mb-4">Upload a Python checker to start monitoring your challenges. Results and execution history will appear here.</p>
             <a href="{{ url_for('add_checker') }}" class="btn btn-primary btn-lg">
                 <i class="fas fa-plus me-2"></i>
                 Add Your First Checker

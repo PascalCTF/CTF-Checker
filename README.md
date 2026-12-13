@@ -46,3 +46,47 @@ After updating the repository, rebuild and restart:
 ```bash
 docker compose up -d --build
 ```
+
+## Hosting under a URL prefix
+
+The dashboard is served directly at `/`. The old `/dashboard` URL redirects to it.
+All navigation, assets, forms, and API calls respect the application mount path.
+
+For `http://host/checkers/`, set the mount prefix when starting the containers:
+
+```bash
+APPLICATION_ROOT=/checkers docker compose up -d --build
+```
+
+Forward the full path to the app. For example, an nginx location can use:
+
+```nginx
+location = /checkers {
+    return 308 /checkers/;
+}
+location /checkers/ {
+    proxy_pass http://127.0.0.1:37235;
+    proxy_set_header Host $host;
+}
+```
+
+`APPLICATION_ROOT` must be a URL path, not a full URL. Local `/health` remains
+available for Docker health checks.
+
+If your proxy strips `/checkers` before forwarding, instead set
+`TRUST_PROXY_HEADERS=1` and have the proxy overwrite `X-Forwarded-Prefix` with
+`/checkers` (also set `X-Forwarded-Proto` and `X-Forwarded-Host` to the external
+scheme and host). Enable this only behind one trusted proxy; keep direct access
+to the app restricted. Standard WSGI `SCRIPT_NAME` mounts also work.
+
+## Validation
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+node --test tests/dashboard.test.cjs
+```
+
+The dashboard refreshes every 30 seconds while visible. Summary cards, filters,
+and connection status update together. Toggle and delete actions require POST
+forms with a session CSRF token. Bulk ZIP imports validate paths, expanded size,
+metadata, and scripts before committing the batch.

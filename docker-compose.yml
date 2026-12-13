@@ -23,6 +23,8 @@ services:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/ctf_checkers
       SESSION_SECRET: your-secret-key-change-in-production
       FLAG_PREFIX: pascalCTF
+      APPLICATION_ROOT: ${APPLICATION_ROOT:-/}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-0}
     volumes:
       - uploads:/app/uploads
     depends_on:

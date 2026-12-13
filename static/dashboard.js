@@ -1,102 +1,98 @@
-// Dashboard JavaScript functionality
-
-let refreshInterval;
+let refreshInterval = null;
+let refreshInFlight = false;
 let serverLastUpdateTime = null;
 
-document.addEventListener('DOMContentLoaded', function() {
-    startAutoRefresh();
-    
-    refreshStatus();
-    
-    updateLastUpdateDisplay();
-    setInterval(updateLastUpdateDisplay, 1000);
-});
-
 function startAutoRefresh() {
+    stopAutoRefresh();
     refreshInterval = setInterval(refreshStatus, 30000);
 }
-
 function stopAutoRefresh() {
-    if (refreshInterval) {
-        clearInterval(refreshInterval);
-        refreshInterval = null;
-    }
+    clearInterval(refreshInterval);
+    refreshInterval = null;
 }
 
 async function refreshStatus() {
+    if (refreshInFlight) return;
+    refreshInFlight = true;
+    const state = document.getElementById('refresh-state');
+    state.textContent = 'Refreshing…';
     try {
-        const response = await fetch('/api/checker_status');
-        if (!response.ok) {
-            throw new Error('Failed to fetch status');
-        }
-        
+        const response = await fetch(appUrl('api/checker_status'), {
+            cache: 'no-store', signal: AbortSignal.timeout(10000)
+        });
+        if (!response.ok) throw new Error('Unable to refresh');
         const data = await response.json();
         updateCheckersTable(data.checkers);
-        serverLastUpdateTime = new Date(data.server_time);
-        
+        // Both timestamps use the server clock, avoiding browser timezone offsets.
+        serverLastUpdateTime = data.server_time
+            ? Date.now() - Math.max(0, new Date(data.polled_at) - new Date(data.server_time))
+            : null;
+        updateLastUpdateDisplay();
+        state.textContent = 'Updated ' + new Date().toLocaleTimeString();
+        state.classList.remove('text-danger');
     } catch (error) {
-        console.error('Error refreshing status:', error);
-        showNotification('Failed to refresh status', 'error');
+        state.textContent = 'Connection lost. Retry with Refresh.';
+        state.classList.add('text-danger');
+    } finally {
+        refreshInFlight = false;
     }
 }
 
 function updateCheckersTable(checkers) {
-    const tableBody = document.getElementById('checkers-table');
-    if (!tableBody) return;
-    
+    document.getElementById('total-count').textContent = checkers.length;
+    document.getElementById('active-count').textContent = checkers.filter(c => c.is_active).length;
+    document.getElementById('success-rate').textContent = checkers.length
+        ? Math.round(checkers.filter(c => c.status === 'success').length / checkers.length * 100) + '%'
+        : 'N/A';
+    const rows = [...document.querySelectorAll('tr[data-checker-id]')];
+    // Reload when another operator adds or removes a checker to keep actions in sync.
+    if (rows.length !== checkers.length || checkers.some(c => !rows.some(r => Number(r.dataset.checkerId) === c.id))) {
+        window.location.reload();
+        return;
+    }
     checkers.forEach(checker => {
-        const row = tableBody.querySelector(`tr[data-checker-id="${checker.id}"]`);
+        const row = rows.find(r => Number(r.dataset.checkerId) === checker.id);
         if (!row) return;
-        
-        const statusIndicator = row.querySelector('.status-indicator');
-        const statusText = row.querySelector('.status-text');
-        
-        if (statusIndicator && statusText) {
-            statusIndicator.className = 'status-indicator';
-            statusIndicator.classList.add(`status-${checker.status}`);
-            statusText.textContent = capitalizeFirst(checker.status);
-            
-            if (statusText.dataset.lastStatus !== checker.status) {
-                row.classList.add('status-updated');
-                setTimeout(() => row.classList.remove('status-updated'), 2000);
-                statusText.dataset.lastStatus = checker.status;
-            }
-        }
-        
-        const lastRunElement = row.querySelector('.last-run-time');
-        if (lastRunElement && checker.last_run) {
-            const lastRunDate = new Date(checker.last_run);
-            lastRunElement.textContent = formatDateTime(lastRunDate);
-        }
-        
-        const nameCell = row.children[1];
-        const existingIcon = nameCell.querySelector('.fas');
-        if (existingIcon) existingIcon.remove();
-        
-        let iconClass = '';
-        let iconColor = '';
-        
-        switch (checker.status) {
-            case 'success':
-                iconClass = 'fas fa-check-circle';
-                iconColor = 'text-success';
-                break;
-            case 'failure':
-                iconClass = 'fas fa-times-circle';  
-                iconColor = 'text-danger';
-                break;
-            case 'error':
-                iconClass = 'fas fa-exclamation-triangle';
-                iconColor = 'text-warning';
-                break;
-        }
-        
-        if (iconClass) {
-            const icon = document.createElement('i');
-            icon.className = `${iconClass} ${iconColor} ms-1`;
-            nameCell.appendChild(icon);
-        }
+        row.dataset.status = checker.status;
+        row.dataset.active = String(checker.is_active);
+        row.dataset.name = checker.name.toLowerCase();
+        row.querySelector('.status-indicator').className = 'status-indicator status-' + checker.status;
+        row.querySelector('.status-text').textContent = capitalizeFirst(checker.status);
+        row.querySelector('.inactive-label').hidden = checker.is_active;
+        row.children[1].querySelector('strong').textContent = checker.name;
+        row.children[1].querySelectorAll('i').forEach(icon => icon.remove());
+        row.querySelector('.last-run-time').textContent = checker.last_run
+            ? formatDateTime(new Date(checker.last_run)) : 'Never';
+        const envCell = row.children[2];
+        envCell.replaceChildren();
+        (checker.env_keys || []).forEach(key => {
+            const badge = document.createElement('span');
+            badge.className = 'badge bg-secondary me-1';
+            badge.textContent = key;
+            envCell.appendChild(badge);
+        });
+        if (!envCell.hasChildNodes()) envCell.textContent = 'No env vars';
+        const toggle = row.querySelector('form button');
+        toggle.title = checker.is_active ? 'Deactivate' : 'Activate';
+        toggle.setAttribute('aria-label', toggle.title);
+        toggle.querySelector('i').className = 'fas fa-' + (checker.is_active ? 'pause' : 'play');
     });
+    filterCheckers();
+}
+
+function filterCheckers() {
+    const search = document.getElementById('checker-search');
+    if (!search) return;
+    const query = search.value.trim().toLowerCase();
+    const status = document.getElementById('status-filter').value;
+    let count = 0;
+    document.querySelectorAll('tr[data-checker-id]').forEach(row => {
+        row.hidden = !row.dataset.name.includes(query) || !(status === 'all'
+            || (status === 'inactive' ? row.dataset.active === 'false' : row.dataset.status === status));
+        if (!row.hidden) count++;
+    });
+    document.getElementById('visible-count').textContent = count + ' shown';
+    document.getElementById('no-matches').hidden = count !== 0;
 }
 
 async function showCheckerDetails(checkerId) {
@@ -113,7 +109,8 @@ async function showCheckerDetails(checkerId) {
     modal.show();
     
     try {
-        const response = await fetch(`/api/checker_status`);
+        const response = await fetch(appUrl('api/checker_status'), {signal: AbortSignal.timeout(10000)});
+        if (!response.ok) throw new Error("Unable to load checker");
         const data = await response.json();
         const checker = data.checkers.find(c => c.id === checkerId);
         
@@ -165,7 +162,7 @@ async function showCheckerDetails(checkerId) {
         content.innerHTML = `
             <div class="alert alert-danger">
                 <i class="fas fa-exclamation-triangle me-2"></i>
-                Failed to load checker details: ${error.message}
+                Failed to load checker details: ${escapeHtml(error.message)}
             </div>
         `;
     }
@@ -187,49 +184,28 @@ function escapeHtml(text) {
 
 function updateLastUpdateDisplay() {
     const element = document.getElementById('last-update');
-    if (!element || !serverLastUpdateTime) return;
-
-    const now = new Date();
-    const diff = Math.floor((now - serverLastUpdateTime + (new Date()).getTimezoneOffset() * 60000) / 1000); // Adjust for timezone offset in seconds
-
-    let displayText = '';
-    if (diff < 60) {
-        displayText = `${diff}s ago`;
-    } else if (diff < 3600) {
-        refreshStatus();
-        displayText = `${Math.floor(diff / 60)}m ago`;
-    } else {
-        refreshStatus();
-        displayText = `${Math.floor(diff / 3600)}h ago`;
+    if (serverLastUpdateTime === null) {
+        element.textContent = 'Not reported yet';
+        return;
     }
-    
-    element.innerHTML = `<i class="fas fa-sync me-1"></i>${displayText}`;
+    const seconds = Math.max(0, Math.floor((Date.now() - serverLastUpdateTime) / 1000));
+    element.textContent = seconds < 60 ? seconds + 's ago'
+        : seconds < 3600 ? Math.floor(seconds / 60) + 'm ago'
+        : Math.floor(seconds / 3600) + 'h ago';
 }
 
-function showNotification(message, type = 'info') {
-    const notification = document.createElement('div');
-    notification.className = `alert alert-${type === 'error' ? 'danger' : type} alert-dismissible fade show position-fixed`;
-    notification.style.cssText = 'top: 20px; right: 20px; z-index: 9999; min-width: 300px;';
-    notification.innerHTML = `
-        <i class="fas fa-${type === 'error' ? 'exclamation-triangle' : 'info-circle'} me-2"></i>
-        ${message}
-        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-    `;
-    
-    document.body.appendChild(notification);
-    
-    setTimeout(() => {
-        if (notification.parentNode) {
-            notification.parentNode.removeChild(notification);
-        }
-    }, 5000);
-}
-
-document.addEventListener('visibilitychange', function() {
+document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('checker-search')?.addEventListener('input', filterCheckers);
+    document.getElementById('status-filter')?.addEventListener('change', filterCheckers);
+    filterCheckers();
+    refreshStatus();
+    startAutoRefresh();
+    setInterval(updateLastUpdateDisplay, 1000);
+});
+document.addEventListener('visibilitychange', () => {
+    stopAutoRefresh();
     if (document.visibilityState === 'visible') {
-        startAutoRefresh();
         refreshStatus();
-    } else {
-        stopAutoRefresh();
+        startAutoRefresh();
     }
 });

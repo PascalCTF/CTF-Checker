@@ -49,7 +49,7 @@
                 </div>
                 <div class="card-body">
                     <!-- Edit Form (Hidden by default) -->
-                    <form id="edit-form" method="POST" enctype="multipart/form-data" style="display: none;">
+                    <form id="edit-form" method="POST" enctype="multipart/form-data" style="display: none;"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                         <div class="mb-3">
                             <label for="name" class="form-label">Checker Name</label>
                             <input type="text" class="form-control" id="name" name="name" value="{{ checker.name }}" required>
@@ -359,7 +359,8 @@ async function showExecutionDetails(executionId) {
     modal.show();
     
     try {
-        const response = await fetch(`/api/execution_details/${executionId}`);
+        const response = await fetch(appUrl(`api/execution_details/${executionId}`));
+        if (!response.ok) throw new Error("Unable to load execution");
         const execution = await response.json();
         
         content.innerHTML = `
@@ -382,19 +383,19 @@ async function showExecutionDetails(executionId) {
             ${execution.flag_found ? `
             <div class="row mb-3">
                 <div class="col-sm-3"><strong>Flag Found:</strong></div>
-                <div class="col-sm-9"><code>${execution.flag_found}</code></div>
+                <div class="col-sm-9"><code>${escapeHtml(execution.flag_found)}</code></div>
             </div>
             ` : ''}
             ${execution.output ? `
             <div class="mb-3">
                 <strong>Output:</strong>
-                <pre class="bg-dark text-light p-3 rounded mt-2"><code>${execution.output}</code></pre>
+                <pre class="bg-dark text-light p-3 rounded mt-2"><code>${escapeHtml(execution.output)}</code></pre>
             </div>
             ` : ''}
             ${execution.error_message ? `
             <div class="mb-3">
                 <strong>Error:</strong>
-                <div class="alert alert-danger mt-2">${execution.error_message}</div>
+                <div class="alert alert-danger mt-2">${escapeHtml(execution.error_message)}</div>
             </div>
             ` : ''}
         `;

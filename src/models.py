@@ -20,7 +20,8 @@ class Checker(db.Model):
         """Get dependencies as a list"""
         if self.dependencies:
             try:
-                return json.loads(self.dependencies)
+                value = json.loads(self.dependencies)
+                return value if isinstance(value, list) else []
             except json.JSONDecodeError:
                 return []
         return []
@@ -33,7 +34,8 @@ class Checker(db.Model):
         """Get environment variables as a dictionary"""
         if self.env_variables:
             try:
-                return json.loads(self.env_variables)
+                value = json.loads(self.env_variables)
+                return value if isinstance(value, dict) else {}
             except json.JSONDecodeError:
                 return {}
         return {}
