@@ -1,4 +1,4 @@
-from datetime import datetime
+from time_utils import utcnow
 from app import db
 import json
 
@@ -9,7 +9,7 @@ class Checker(db.Model):
     expected_flag = db.Column(db.String(255), nullable=False)
     env_variables = db.Column(db.Text)
     is_active = db.Column(db.Boolean, default=True)
-    created_at = db.Column(db.DateTime, default=datetime.now)
+    created_at = db.Column(db.DateTime, default=utcnow)
     last_run = db.Column(db.DateTime)
     last_status = db.Column(db.String(20), default='pending')
     dependencies = db.Column(db.Text)
@@ -49,7 +49,7 @@ class Checker(db.Model):
 
 class CheckerExecution(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    executed_at = db.Column(db.DateTime, default=datetime.now)
+    executed_at = db.Column(db.DateTime, default=utcnow)
     status = db.Column(db.String(20), nullable=False)
     output = db.Column(db.Text)
     error_message = db.Column(db.Text)

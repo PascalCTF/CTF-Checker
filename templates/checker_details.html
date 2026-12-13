@@ -10,7 +10,7 @@
             <div class="d-flex justify-content-between align-items-center">
                 <div>
                     <h2 class="mb-1">
-                        <i class="fas fa-cog me-2"></i>
+                        <i aria-hidden="true" class="fas fa-cog me-2"></i>
                         <span id="checker-name-display">{{ checker.name }}</span>
                     </h2>
                     <div class="d-flex align-items-center">
@@ -19,17 +19,17 @@
                             {{ 'Active' if checker.is_active else 'Inactive' }}
                         </span>
                         <small class="text-muted">
-                            Created {{ checker.created_at.strftime('%Y-%m-%d %H:%M') }}
+                            Created {{ checker.created_at.strftime('%Y-%m-%d %H:%M') }} UTC
                         </small>
                     </div>
                 </div>
                 <div>
                     <a href="{{ url_for('dashboard') }}" class="btn btn-secondary me-2">
-                        <i class="fas fa-arrow-left me-1"></i>
+                        <i aria-hidden="true" class="fas fa-arrow-left me-1"></i>
                         Back to Dashboard
                     </a>
                     <button class="btn btn-warning" id="toggle-edit-btn" onclick="toggleEdit()">
-                        <i class="fas fa-edit me-1"></i>
+                        <i aria-hidden="true" class="fas fa-edit me-1"></i>
                         Edit
                     </button>
                 </div>
@@ -43,64 +43,37 @@
             <div class="card">
                 <div class="card-header">
                     <h5 class="mb-0">
-                        <i class="fas fa-sliders-h me-2"></i>
+                        <i aria-hidden="true" class="fas fa-sliders-h me-2"></i>
                         Configuration
                     </h5>
                 </div>
                 <div class="card-body">
                     <!-- Edit Form (Hidden by default) -->
-                    <form id="edit-form" method="POST" enctype="multipart/form-data" style="display: none;"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                    <form id="edit-form" method="POST" enctype="multipart/form-data" style="display: {{ 'block' if request.method == 'POST' else 'none' }};"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                         <div class="mb-3">
                             <label for="name" class="form-label">Checker Name</label>
-                            <input type="text" class="form-control" id="name" name="name" value="{{ checker.name }}" required>
+                            <input type="text" class="form-control" id="name" name="name" value="{{ request.form.get('name', checker.name) }}" maxlength="100" required>
                         </div>
 
                         <div class="mb-3">
                             <label for="expected_flag" class="form-label">Expected Flag</label>
                             <input type="text" class="form-control" id="expected_flag" name="expected_flag" 
-                                   value="{{ checker.expected_flag }}" required>
+                                   value="{{ request.form.get('expected_flag', checker.expected_flag) }}" maxlength="255" required>
                         </div>
 
                         <div class="mb-3">
                             <label class="form-label">Environment Variables</label>
                             <div id="env-variables-container">
-                                {% set env_vars = checker.get_env_variables() %}
-                                {% if env_vars %}
-                                    {% for key, value in env_vars.items() %}
-                                    <div class="row g-2 mb-2 env-var-row">
-                                        <div class="col-5">
-                                            <input type="text" class="form-control" name="env_key_{{ loop.index0 }}" 
-                                                   value="{{ key }}" placeholder="Variable name">
-                                        </div>
-                                        <div class="col-5">
-                                            <input type="text" class="form-control" name="env_value_{{ loop.index0 }}" 
-                                                   value="{{ value }}" placeholder="Value">
-                                        </div>
-                                        <div class="col-2">
-                                            <button type="button" class="btn btn-outline-danger btn-sm" onclick="removeEnvVar(this)">
-                                                <i class="fas fa-times"></i>
-                                            </button>
-                                        </div>
-                                    </div>
-                                    {% endfor %}
-                                {% else %}
-                                    <div class="row g-2 mb-2 env-var-row">
-                                        <div class="col-5">
-                                            <input type="text" class="form-control" name="env_key_0" placeholder="Variable name">
-                                        </div>
-                                        <div class="col-5">
-                                            <input type="text" class="form-control" name="env_value_0" placeholder="Value">
-                                        </div>
-                                        <div class="col-2">
-                                            <button type="button" class="btn btn-outline-danger btn-sm" onclick="removeEnvVar(this)">
-                                                <i class="fas fa-times"></i>
-                                            </button>
-                                        </div>
-                                    </div>
-                                {% endif %}
+                                {% for key, value in form_environment(checker) %}
+                                <div class="row g-2 mb-2 env-var-row">
+                                    <div class="col-5"><input type="text" class="form-control" name="env_key_{{ loop.index0 }}" value="{{ key }}" placeholder="Variable name" aria-label="Environment variable name"></div>
+                                    <div class="col-5"><input type="text" class="form-control" name="env_value_{{ loop.index0 }}" value="{{ value }}" placeholder="Value" aria-label="Environment variable value"></div>
+                                    <div class="col-2"><button type="button" class="btn btn-outline-danger btn-sm" onclick="removeEnvVar(this)" aria-label="Remove environment variable"><i aria-hidden="true" class="fas fa-times"></i></button></div>
+                                </div>
+                                {% endfor %}
                             </div>
                             <button type="button" class="btn btn-outline-primary btn-sm" onclick="addEnvVar()">
-                                <i class="fas fa-plus me-1"></i>
+                                <i aria-hidden="true" class="fas fa-plus me-1"></i>
                                 Add Environment Variable
                             </button>
                         </div>
@@ -114,7 +87,7 @@
                         <div class="mb-3">
                             <div class="form-check form-switch">
                                 <input class="form-check-input" type="checkbox" id="is_active" name="is_active" 
-                                       {{ 'checked' if checker.is_active else '' }}>
+                                       {{ 'checked' if ('is_active' in request.form if request.method == 'POST' else checker.is_active) else '' }}>
                                 <label class="form-check-label" for="is_active">
                                     Active (checker will run automatically)
                                 </label>
@@ -124,14 +97,14 @@
                         <div class="d-flex justify-content-end">
                             <button type="button" class="btn btn-secondary me-2" onclick="cancelEdit()">Cancel</button>
                             <button type="submit" class="btn btn-primary">
-                                <i class="fas fa-save me-1"></i>
+                                <i aria-hidden="true" class="fas fa-save me-1"></i>
                                 Save Changes
                             </button>
                         </div>
                     </form>
 
                     <!-- Display View (Default) -->
-                    <div id="display-view">
+                    <div id="display-view" {% if request.method == 'POST' %}style="display: none;"{% endif %}>
                         <div class="row mb-3">
                             <div class="col-sm-4"><strong>Name:</strong></div>
                             <div class="col-sm-8">{{ checker.name }}</div>
@@ -206,7 +179,7 @@
             <div class="card">
                 <div class="card-header">
                     <h5 class="mb-0">
-                        <i class="fas fa-history me-2"></i>
+                        <i aria-hidden="true" class="fas fa-history me-2"></i>
                         Execution History
                     </h5>
                 </div>
@@ -216,7 +189,7 @@
                             <table class="table table-sm">
                                 <thead>
                                     <tr>
-                                        <th>Time</th>
+                                        <th>Time (UTC)</th>
                                         <th>Status</th>
                                         <th>Duration</th>
                                         <th>Action</th>
@@ -235,7 +208,7 @@
                                         </td>
                                         <td>
                                             <small>
-                                                {% if execution.execution_time %}
+                                                {% if execution.execution_time is not none %}
                                                     {{ "%.2f"|format(execution.execution_time) }}s
                                                 {% else %}
                                                     -
@@ -244,7 +217,7 @@
                                         </td>
                                         <td>
                                             <button class="btn btn-outline-info btn-sm" onclick="showExecutionDetails({{ execution.id }})">
-                                                <i class="fas fa-eye"></i>
+                                                <i aria-hidden="true" class="fas fa-eye"></i>
                                             </button>
                                         </td>
                                     </tr>
@@ -285,8 +258,13 @@
 
 {% block extra_scripts %}
 <script>
-let envVarCounter = {{ checker.get_env_variables()|length if checker.get_env_variables() else 1 }};
-let isEditing = false;
+let envVarCounter = {{ form_environment(checker)|length }};
+let isEditing = {{ (request.method == 'POST')|tojson }};
+if (isEditing) {
+    const button = document.getElementById('toggle-edit-btn');
+    button.textContent = 'Cancel';
+    button.className = 'btn btn-secondary';
+}
 
 function toggleEdit() {
     const editForm = document.getElementById('edit-form');
@@ -298,7 +276,7 @@ function toggleEdit() {
     } else {
         editForm.style.display = 'block';
         displayView.style.display = 'none';
-        toggleBtn.innerHTML = '<i class="fas fa-times me-1"></i>Cancel';
+        toggleBtn.innerHTML = '<i aria-hidden="true" class="fas fa-times me-1"></i>Cancel';
         toggleBtn.className = 'btn btn-secondary';
         isEditing = true;
     }
@@ -311,7 +289,7 @@ function cancelEdit() {
     
     editForm.style.display = 'none';
     displayView.style.display = 'block';
-    toggleBtn.innerHTML = '<i class="fas fa-edit me-1"></i>Edit';
+    toggleBtn.innerHTML = '<i aria-hidden="true" class="fas fa-edit me-1"></i>Edit';
     toggleBtn.className = 'btn btn-warning';
     isEditing = false;
 }
@@ -328,8 +306,8 @@ function addEnvVar() {
             <input type="text" class="form-control" name="env_value_${envVarCounter}" placeholder="Value">
         </div>
         <div class="col-2">
-            <button type="button" class="btn btn-outline-danger btn-sm" onclick="removeEnvVar(this)">
-                <i class="fas fa-times"></i>
+            <button type="button" class="btn btn-outline-danger btn-sm" onclick="removeEnvVar(this)" aria-label="Remove environment variable">
+                <i aria-hidden="true" class="fas fa-times"></i>
             </button>
         </div>
     `;
@@ -345,7 +323,7 @@ function removeEnvVar(button) {
 }
 
 async function showExecutionDetails(executionId) {
-    const modal = new bootstrap.Modal(document.getElementById('executionModal'));
+    const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('executionModal'));
     const content = document.getElementById('execution-details-content');
     
     content.innerHTML = `
@@ -359,7 +337,7 @@ async function showExecutionDetails(executionId) {
     modal.show();
     
     try {
-        const response = await fetch(appUrl(`api/execution_details/${executionId}`));
+        const response = await fetch(appUrl(`api/execution_details/${executionId}`), {signal: AbortSignal.timeout(10000)});
         if (!response.ok) throw new Error("Unable to load execution");
         const execution = await response.json();
         
@@ -378,7 +356,7 @@ async function showExecutionDetails(executionId) {
             </div>
             <div class="row mb-3">
                 <div class="col-sm-3"><strong>Duration:</strong></div>
-                <div class="col-sm-9">${execution.execution_time ? execution.execution_time.toFixed(2) + 's' : 'N/A'}</div>
+                <div class="col-sm-9">${execution.execution_time != null ? execution.execution_time.toFixed(2) + 's' : 'N/A'}</div>
             </div>
             ${execution.flag_found ? `
             <div class="row mb-3">
@@ -402,7 +380,7 @@ async function showExecutionDetails(executionId) {
     } catch (error) {
         content.innerHTML = `
             <div class="alert alert-danger">
-                <i class="fas fa-exclamation-triangle me-2"></i>
+                <i aria-hidden="true" class="fas fa-exclamation-triangle me-2"></i>
                 Failed to load execution details.
             </div>
         `;

@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{% block title %}CTF Checker Manager{% endblock %}</title>
     
     <!-- Bootstrap CSS -->
@@ -21,7 +22,7 @@
 <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
     <script>
-    const appRoot = {{ (request.script_root ~ '/')|tojson }};
+    const appRoot = new URL({{ url_for('dashboard')|tojson }}, window.location.href).pathname;
     function appUrl(path) { return appRoot + path.replace(/^\/+/, ''); }
     function escapeHtml(value) {
         const element = document.createElement('span');
@@ -33,7 +34,7 @@
     <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
         <div class="container">
             <a class="navbar-brand" href="{{ url_for('index') }}">
-                <i class="fas fa-shield-alt me-2"></i>
+                <i aria-hidden="true" class="fas fa-shield-alt me-2"></i>
                 CTF Checker Manager
             </a>
             
@@ -45,14 +46,14 @@
                 <ul class="navbar-nav ms-auto">
                     <li class="nav-item">
                         <a class="nav-link {{ 'active' if request.endpoint in ['dashboard', 'index'] }}" href="{{ url_for('dashboard') }}">
-                            <i class="fas fa-tachometer-alt me-1"></i>
+                            <i aria-hidden="true" class="fas fa-tachometer-alt me-1"></i>
                             Dashboard
                         </a>
                     </li>
                     <li class="nav-item"><a class="nav-link" href="{{ url_for('add_bulk_checkers') }}">Bulk import</a></li>
                     <li class="nav-item">
                         <a class="nav-link" href="{{ url_for('add_checker') }}">
-                            <i class="fas fa-plus me-1"></i>
+                            <i aria-hidden="true" class="fas fa-plus me-1"></i>
                             Add Checker
                         </a>
                     </li>
@@ -67,7 +68,7 @@
             <div class="container mt-3">
                 {% for category, message in messages %}
                     <div class="alert alert-{{ 'danger' if category == 'error' else 'primary' if category == 'info' else category }} alert-dismissible fade show" role="alert">
-                        <i class="fas fa-{{ 'exclamation-triangle' if category == 'error' else 'info-circle' if category == 'info' else 'check-circle' }} me-2"></i>
+                        <i aria-hidden="true" class="fas fa-{{ 'exclamation-triangle' if category == 'error' else 'info-circle' if category == 'info' else 'check-circle' }} me-2"></i>
                         {{ message }}
                         <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
                     </div>
@@ -77,7 +78,7 @@
     {% endwith %}
 
     <!-- Main Content -->
-    <main id="main-content">
+    <main id="main-content" tabindex="-1">
         {% block content %}{% endblock %}
     </main>
 
@@ -86,12 +87,12 @@
         <div class="container">
             <div class="row">
                 <div class="col-md-6">
-                    <h5><i class="fas fa-shield-alt me-2"></i>CTF Checker Manager</h5>
+                    <h5><i aria-hidden="true" class="fas fa-shield-alt me-2"></i>CTF Checker Manager</h5>
                     <p class="text-muted">Automated monitoring for CTF challenge checkers</p>
                 </div>
                 <div class="col-md-6 text-md-end">
                     <p class="text-muted">
-                        <i class="fas fa-clock me-1"></i>
+                        <i aria-hidden="true" class="fas fa-clock me-1"></i>
                         Checkers run every minute
                     </p>
                 </div>

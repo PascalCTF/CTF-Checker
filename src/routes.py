@@ -1,17 +1,17 @@
 import os
 import uuid
-import ast
-import importlib.util
-import sys
-from datetime import datetime
+from time_utils import utcnow, isoformat_utc
 import zipfile
 import tempfile
 import shutil
 import secrets
 import hmac
 import json
-from flask import render_template, request, redirect, url_for, flash, jsonify, session, abort
-from werkzeug.utils import secure_filename
+from flask import render_template, request, redirect, flash, jsonify, session, abort
+from urls import url_for
+from sqlalchemy.exc import SQLAlchemyError
+from uploads import (find_dependencies, validate_fields, parse_environment,
+                     environment_rows, remove_script)
 from app import app, db
 from models import Checker, CheckerExecution
 import logging
@@ -23,6 +23,20 @@ def csrf_token():
     return session['_csrf_token']
 
 app.jinja_env.globals['csrf_token'] = csrf_token
+
+def form_environment(checker=None):
+    if request.method == 'POST':
+        return environment_rows(request.form) or [('', '')]
+    return list(checker.get_env_variables().items()) if checker and checker.get_env_variables() else [('', '')]
+
+app.jinja_env.globals['form_environment'] = form_environment
+
+@app.after_request
+def prevent_stale_pages(response):
+    if request.endpoint != 'static':
+        response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
 
 @app.before_request
 def protect_forms():
@@ -45,19 +59,6 @@ def health():
         db.session.rollback()
         return jsonify({'status': 'unhealthy', 'database': 'disconnected', 'error': 'Database unavailable'}), 503
 
-def find_dependencies(script_content):
-    """Inspect imports without importing or executing uploaded modules."""
-    tree = ast.parse(script_content)
-    imports = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imports.update(alias.name.split('.')[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            imports.add(node.module.split('.')[0])
-    return sorted(name for name in imports if name not in sys.stdlib_module_names
-                  and importlib.util.find_spec(name) is None)
-
-
 @app.route('/dashboard')
 def legacy_dashboard():
     return redirect(url_for('dashboard'), code=308)
@@ -75,12 +76,12 @@ def add_bulk_checkers():
     if request.method == 'POST':
         if 'zip_file' not in request.files:
             flash('No ZIP file uploaded.', 'error')
-            return render_template('add_bulk_checkers.html')
+            return render_template('add_bulk_checkers.html'), 400
 
         file = request.files['zip_file']
         if file.filename == '':
             flash('No ZIP file selected.', 'error')
-            return render_template('add_bulk_checkers.html')
+            return render_template('add_bulk_checkers.html'), 400
 
         if file and file.filename.lower().endswith('.zip'):
             saved_paths = []
@@ -91,6 +92,10 @@ def add_bulk_checkers():
                         if len(members) > 500 or sum(m.file_size for m in members) > 32 * 1024 * 1024:
                             raise ValueError('Archive exceeds 500 files or 32 MB expanded size.')
                         for member in members:
+                            if '\\' in member.filename or member.filename.startswith('/') or '..' in member.filename.split('/'):
+                                raise ValueError('Archive paths must stay inside the ZIP directory.')
+                            if (member.external_attr >> 16) & 0o170000 == 0o120000:
+                                raise ValueError('Archive cannot contain symbolic links.')
                             destination = os.path.realpath(os.path.join(staging, member.filename))
                             if os.path.commonpath([staging, destination]) != staging:
                                 raise ValueError('Archive contains an invalid path.')
@@ -101,8 +106,6 @@ def add_bulk_checkers():
                         if 'metadata.json' not in filenames:
                             continue
                         scripts = sorted(name for name in filenames if name.endswith('.py'))
-                        if not scripts:
-                            continue
                         with open(os.path.join(folder, 'metadata.json'), encoding='utf-8') as metadata_file:
                             metadata = json.load(metadata_file)
                         if not isinstance(metadata, dict):
@@ -110,37 +113,50 @@ def add_bulk_checkers():
                         name = metadata.get('name')
                         flag = metadata.get('expected_flag')
                         env_vars = metadata.get('env_variables', {})
-                        if not isinstance(name, str) or not name.strip() or len(name) > 100:
-                            raise ValueError('Each checker needs a name of up to 100 characters.')
-                        if not isinstance(flag, str) or not flag.strip() or len(flag) > 255:
-                            raise ValueError('Each checker needs a flag of up to 255 characters.')
-                        if not isinstance(env_vars, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in env_vars.items()):
-                            raise ValueError('Environment variables must be a JSON object of strings.')
-                        source = os.path.join(folder, scripts[0])
+                        name, flag, env_vars = validate_fields(name, flag, env_vars)
+                        entry = metadata.get('script')
+                        if entry is None:
+                            entry = next((candidate for candidate in ('checker.py', 'check.py') if candidate in scripts), None)
+                            if entry is None and len(scripts) == 1:
+                                entry = scripts[0]
+                        if not isinstance(entry, str) or entry not in scripts:
+                            raise ValueError('Each checker needs a Python entry point. Use checker.py, check.py, or set "script" in metadata.json.')
+                        source = os.path.join(folder, entry)
                         with open(source, encoding='utf-8-sig') as script:
                             dependencies = find_dependencies(script.read())
-                        target = os.path.join(app.config['UPLOAD_FOLDER'], f'{uuid.uuid4().hex}.py')
-                        shutil.copyfile(source, target)
+                        local_modules = {item[:-3] for item in scripts} | {
+                            item for item in dirs if os.path.isfile(os.path.join(folder, item, '__init__.py'))}
+                        dependencies = [item for item in dependencies if item not in local_modules]
+                        bundle_path = os.path.join(app.config['UPLOAD_FOLDER'], uuid.uuid4().hex)
+                        target = os.path.join(bundle_path, entry)
                         saved_paths.append(target)
-                        checker = Checker(name=name.strip(), expected_flag=flag, script_path=target)
+                        shutil.copytree(folder, bundle_path)
+                        checker = Checker(name=name, expected_flag=flag, script_path=target)
                         checker.set_env_variables(env_vars)
                         checker.set_dependencies(dependencies)
                         db.session.add(checker)
                         added_count += 1
+                    if not added_count:
+                        raise ValueError('No checker metadata.json files were found in the ZIP archive.')
                     db.session.commit()
-                flash(f'{added_count} checkers added successfully!' if added_count else 'No valid checkers found in the ZIP file.', 'success' if added_count else 'warning')
+                flash(f'{added_count} checkers added successfully!', 'success')
                 return redirect(url_for('dashboard'))
-            except (zipfile.BadZipFile, ValueError, UnicodeError, SyntaxError, RuntimeError, OSError):
+            except (zipfile.BadZipFile, ValueError, UnicodeError, SyntaxError, RuntimeError, OSError, SQLAlchemyError) as error:
                 db.session.rollback()
                 for path in saved_paths:
                     try:
-                        os.remove(path)
+                        remove_script(path, app.config['UPLOAD_FOLDER'])
                     except OSError:
                         logging.warning('Unable to remove staged script')
-                flash('Unable to import archive. Check its format, paths, metadata and Python scripts (maximum 500 files / 32 MB expanded).', 'error')
+                logging.warning('Bulk import failed: %s', error)
+                if isinstance(error, (OSError, SQLAlchemyError)):
+                    flash('Unable to save imported checkers. Please try again.', 'error')
+                    return render_template('add_bulk_checkers.html'), 500
+                flash(str(error) if isinstance(error, ValueError) else 'Unable to import archive. Check its metadata and Python scripts (maximum 500 files / 32 MB expanded).', 'error')
                 return render_template('add_bulk_checkers.html'), 400
         else:
             flash('Only ZIP (.zip) files are allowed.', 'error')
+            return render_template('add_bulk_checkers.html'), 400
 
     return render_template('add_bulk_checkers.html')
 
@@ -148,31 +164,25 @@ def add_bulk_checkers():
 @app.route('/add_checker', methods=['GET', 'POST'])
 def add_checker():
     if request.method == 'POST':
-        name = request.form.get('name', '').strip()
-        expected_flag = request.form.get('expected_flag', '').strip()
-        if not name or len(name) > 100 or not expected_flag or len(expected_flag) > 255:
-            flash('Enter a name (up to 100 characters) and an expected flag (up to 255 characters).', 'error')
+        try:
+            name, expected_flag, env_vars = validate_fields(
+                request.form.get('name'), request.form.get('expected_flag'),
+                parse_environment(request.form))
+        except ValueError as error:
+            flash(str(error), 'error')
             return render_template('add_checker.html'), 400
-        
-        env_vars = {}
-        for key, value in request.form.items():
-            if key.startswith('env_key_') and value.strip():
-                index = key.replace('env_key_', '')
-                env_value = request.form.get(f'env_value_{index}', '').strip()
-                if env_value:
-                    env_vars[value.strip()] = env_value
         
         if 'script_file' not in request.files:
             flash('No script file uploaded.', 'error')
-            return render_template('add_checker.html')
+            return render_template('add_checker.html'), 400
         
         file = request.files['script_file']
         if file.filename == '':
             flash('No script file selected.', 'error')
-            return render_template('add_checker.html')
+            return render_template('add_checker.html'), 400
         
         if file and file.filename.lower().endswith('.py'):
-            filename = secure_filename(f"{uuid.uuid4()}.py")
+            filename = f"{uuid.uuid4().hex}.py"
             file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
             try:
                 script_content = file.read().decode('utf-8-sig')
@@ -180,23 +190,29 @@ def add_checker():
             except (UnicodeDecodeError, SyntaxError, ValueError):
                 flash('Upload a valid UTF-8 Python script.', 'error')
                 return render_template('add_checker.html'), 400
-            with open(file_path, 'w', encoding='utf-8') as script:
-                script.write(script_content)
-            
-            checker = Checker(
-                name=name,
-                script_path=file_path,
-                expected_flag=expected_flag
-            )
-            checker.set_env_variables(env_vars)
-            checker.set_dependencies(dependencies)
-            db.session.add(checker)
-            db.session.commit()
+            try:
+                with open(file_path, 'w', encoding='utf-8') as script:
+                    script.write(script_content)
+                checker = Checker(name=name, script_path=file_path, expected_flag=expected_flag)
+                checker.set_env_variables(env_vars)
+                checker.set_dependencies(dependencies)
+                db.session.add(checker)
+                db.session.commit()
+            except (OSError, SQLAlchemyError):
+                db.session.rollback()
+                try:
+                    remove_script(file_path, app.config['UPLOAD_FOLDER'])
+                except OSError:
+                    logging.exception('Unable to clean up failed upload')
+                logging.exception('Unable to save checker')
+                flash('Unable to save checker. Please try again.', 'error')
+                return render_template('add_checker.html'), 500
             
             flash(f'Checker "{name}" added successfully!', 'success')
             return redirect(url_for('dashboard'))
         else:
             flash('Only Python (.py) files are allowed.', 'error')
+            return render_template('add_checker.html'), 400
     
     return render_template('add_checker.html')
 
@@ -213,17 +229,14 @@ def toggle_checker(checker_id):
 @app.route('/delete_checker/<int:checker_id>', methods=['POST'])
 def delete_checker(checker_id):
     checker = db.get_or_404(Checker, checker_id)
-    
-    try:
-        if os.path.exists(checker.script_path):
-            os.remove(checker.script_path)
-    except Exception as e:
-        logging.error(f"Error deleting script file: {e}")
-    
+    path, name = checker.script_path, checker.name
     db.session.delete(checker)
     db.session.commit()
-    
-    flash(f'Checker "{checker.name}" deleted successfully.', 'success')
+    try:
+        remove_script(path, app.config['UPLOAD_FOLDER'])
+    except OSError as e:
+        logging.error(f"Error deleting script file: {e}")
+    flash(f'Checker "{name}" deleted successfully.', 'success')
     return redirect(url_for('dashboard'))
 
 @app.route('/api/checker_status')
@@ -247,7 +260,7 @@ def checker_status():
             'id': checker.id,
             'name': checker.name,
             'status': checker.last_status,
-            'last_run': checker.last_run.isoformat() if checker.last_run else None,
+            'last_run': isoformat_utc(checker.last_run),
             'is_active': checker.is_active,
             'recent_output': recent_execution.output if recent_execution else None,
             'error_message': recent_execution.error_message if recent_execution else None,
@@ -258,68 +271,72 @@ def checker_status():
     
     return jsonify({
         'checkers': status_data,
-        'server_time': last_run_time.isoformat() if last_run_time else None,
-        'polled_at': datetime.now().isoformat()
+        'server_time': isoformat_utc(last_run_time),
+        'polled_at': isoformat_utc(utcnow())
     })
 
 @app.route('/checker_details/<int:checker_id>', methods=['GET', 'POST'])
 def checker_details(checker_id):
     checker = db.get_or_404(Checker, checker_id)
+    def page(status=200):
+        executions = CheckerExecution.query.filter_by(checker_id=checker_id).order_by(
+            CheckerExecution.executed_at.desc(), CheckerExecution.id.desc()).limit(50).all()
+        return render_template('checker_details.html', checker=checker, executions=executions), status
     
     if request.method == 'POST':
-        name = request.form.get('name', '').strip()
-        flag = request.form.get('expected_flag', '').strip()
-        if not name or len(name) > 100 or not flag or len(flag) > 255:
-            flash('A name (up to 100 characters) and flag (up to 255 characters) are required.', 'error')
-            return redirect(url_for('checker_details', checker_id=checker_id))
-        checker.name = name
-        checker.expected_flag = flag
-        checker.is_active = 'is_active' in request.form
-        
-        env_vars = {}
-        for key, value in request.form.items():
-            if key.startswith('env_key_'):
-                index = key.split('_')[-1]
-                env_key = value.strip()
-                env_value = request.form.get(f'env_value_{index}', '').strip()
-                if env_key and env_value:
-                    env_vars[env_key] = env_value
-        
-        checker.set_env_variables(env_vars)
-        
-        if 'script_file' in request.files and request.files['script_file'].filename:
-            script_file = request.files['script_file']
-            try:
+        replacement = None
+        old_path = checker.script_path
+        try:
+            name, flag, env_vars = validate_fields(
+                request.form.get('name'), request.form.get('expected_flag'),
+                parse_environment(request.form))
+            script_file = request.files.get('script_file')
+            if script_file and script_file.filename:
                 if not script_file.filename.lower().endswith('.py'):
-                    raise ValueError('Expected a Python file')
+                    raise ValueError('Upload a Python (.py) file.')
                 script_content = script_file.read().decode('utf-8-sig')
                 dependencies = find_dependencies(script_content)
-            except (UnicodeDecodeError, SyntaxError, ValueError):
-                db.session.rollback()
-                flash('Upload a valid UTF-8 Python script.', 'error')
-                return redirect(url_for('checker_details', checker_id=checker_id))
-            script_path = os.path.join(app.config['UPLOAD_FOLDER'], f"{uuid.uuid4().hex}.py")
-            with open(script_path, 'w', encoding='utf-8') as script:
-                script.write(script_content)
-            old_path = checker.script_path
-            checker.script_path = script_path
-            checker.set_dependencies(dependencies)
+                # Imported bundles keep their helper files when replacing the entry point.
+                bundle = os.path.join(app.config['UPLOAD_FOLDER'], uuid.uuid4().hex)
+                replacement = os.path.join(bundle, os.path.basename(old_path))
+                if os.path.dirname(old_path) != app.config['UPLOAD_FOLDER']:
+                    shutil.copytree(os.path.dirname(old_path), bundle)
+                else:
+                    os.makedirs(bundle)
+                with open(replacement, 'w', encoding='utf-8') as script:
+                    script.write(script_content)
+                local_modules = {item[:-3] for item in os.listdir(bundle) if item.endswith('.py')} | {
+                    item for item in os.listdir(bundle) if os.path.isdir(os.path.join(bundle, item))}
+                checker.script_path = replacement
+                checker.set_dependencies([item for item in dependencies if item not in local_modules])
+            checker.name = name
+            checker.expected_flag = flag
+            checker.is_active = 'is_active' in request.form
+            checker.set_env_variables(env_vars)
             db.session.commit()
+        except (ValueError, SyntaxError, UnicodeError, OSError, SQLAlchemyError) as error:
+            db.session.rollback()
+            if replacement:
+                try:
+                    remove_script(replacement, app.config['UPLOAD_FOLDER'])
+                except OSError:
+                    logging.exception('Unable to remove failed replacement')
+            if isinstance(error, (ValueError, SyntaxError, UnicodeError)):
+                flash(str(error) if isinstance(error, ValueError) and not isinstance(error, UnicodeError)
+                      else 'Upload a valid UTF-8 Python script.', 'error')
+                return page(400)
+            logging.exception('Unable to update checker')
+            flash('Unable to save checker. Please try again.', 'error')
+            return page(500)
+        if replacement:
             try:
-                os.remove(old_path)
+                remove_script(old_path, app.config['UPLOAD_FOLDER'])
             except OSError:
                 logging.warning('Unable to remove previous script')
-
-        db.session.commit()
         flash(f'Checker "{checker.name}" updated successfully.', 'success')
         return redirect(url_for('checker_details', checker_id=checker_id))
     
-    # Get execution history
-    executions = CheckerExecution.query.filter_by(
-        checker_id=checker_id
-    ).order_by(CheckerExecution.executed_at.desc()).limit(50).all()
-    
-    return render_template('checker_details.html', checker=checker, executions=executions)
+    return page()
 
 @app.route('/api/execution_details/<int:execution_id>')
 def execution_details_api(execution_id):
@@ -328,7 +345,7 @@ def execution_details_api(execution_id):
     
     return jsonify({
         'id': execution.id,
-        'executed_at': execution.executed_at.isoformat(),
+        'executed_at': isoformat_utc(execution.executed_at),
         'status': execution.status,
         'output': execution.output,
         'error_message': execution.error_message,
@@ -338,11 +355,15 @@ def execution_details_api(execution_id):
 
 @app.errorhandler(404)
 def not_found_error(error):
+    if request.path.startswith('/api/'):
+        return jsonify(error='Not found'), 404
     return render_template('404.html'), 404
 
 @app.errorhandler(500)
 def internal_error(error):
     db.session.rollback()
+    if request.path.startswith('/api/'):
+        return jsonify(error='Database or server unavailable'), 500
     return render_template('500.html'), 500
 
 @app.errorhandler(400)

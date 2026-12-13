@@ -19,7 +19,7 @@ docker compose up -d --build
 
 Open <http://localhost:37235>. PostgreSQL and uploaded scripts are persisted in Docker volumes.
 
-The tool has no authentication and executes uploaded scripts. Restrict access to trusted operators and change the session secret and database credentials in `docker-compose.yml` before deployment.
+The tool has no authentication and executes uploaded scripts. Restrict access to trusted operators and set `SESSION_SECRET` and change the database credentials before deployment.
 
 ## Use
 
@@ -32,7 +32,7 @@ Checkers must finish within 30 seconds, exit with code zero, and print the expec
 View logs:
 
 ```bash
-docker compose logs -f web
+docker compose logs -f web scheduler
 ```
 
 Stop the services:
@@ -47,37 +47,62 @@ After updating the repository, rebuild and restart:
 docker compose up -d --build
 ```
 
-## Hosting under a URL prefix
+## Hosting under `/checkers/`
 
-The dashboard is served directly at `/`. The old `/dashboard` URL redirects to it.
-All navigation, assets, forms, and API calls respect the application mount path.
+Links, forms, redirects and API requests use relative URLs. No `APPLICATION_ROOT`
+or forwarded headers are needed when the proxy strips the mount prefix. The
+site at `/` can be a completely separate application.
 
-For `http://host/checkers/`, set the mount prefix when starting the containers:
-
-```bash
-APPLICATION_ROOT=/checkers docker compose up -d --build
-```
-
-Forward the full path to the app. For example, an nginx location can use:
+For nginx, the trailing slash on `proxy_pass` strips `/checkers/`:
 
 ```nginx
 location = /checkers {
     return 308 /checkers/;
 }
 location /checkers/ {
-    proxy_pass http://127.0.0.1:37235;
+    proxy_pass http://127.0.0.1:37235/;
     proxy_set_header Host $host;
 }
 ```
 
-`APPLICATION_ROOT` must be a URL path, not a full URL. Local `/health` remains
-available for Docker health checks.
+The same configuration works for another path, including `/tools/checkers/`.
+Keep the redirect to the trailing slash: browsers need it to resolve links from
+an application's landing page. Direct local access at `http://localhost:37235/`
+continues to work. `/dashboard` redirects within the current mount.
 
-If your proxy strips `/checkers` before forwarding, instead set
-`TRUST_PROXY_HEADERS=1` and have the proxy overwrite `X-Forwarded-Prefix` with
-`/checkers` (also set `X-Forwarded-Proto` and `X-Forwarded-Host` to the external
-scheme and host). Enable this only behind one trusted proxy; keep direct access
-to the app restricted. Standard WSGI `SCRIPT_NAME` mounts also work.
+Existing deployments that forward the full path can keep their optional
+`APPLICATION_ROOT=/checkers` setting. Standard WSGI `SCRIPT_NAME` mounts and
+trusted `X-Forwarded-Prefix` configurations also remain supported. Set
+`TRUST_PROXY_HEADERS=1` only behind a proxy that overwrites those headers.
+
+## Checker files and scheduling
+
+The `web` service handles the dashboard. The `scheduler` service runs immediately
+on startup and then once per minute, without overlapping cycles. Docker restarts
+it independently if it exits. Long cycles delay the next run; checkers run in
+sequence. The dashboard shows the last cycle time and highlights overdue cycles.
+
+Each script has a 30 second timeout and a combined 1 MB output limit; up to 16 KB
+of stdout and stderr is retained per execution. Timeouts stop the script's
+process group. A missing script records an error instead of retaining an old
+successful status. Flag comparison is case sensitive and requires exit code zero.
+Execution history retains the latest 100 results per checker; the details page
+shows the latest 50. API timestamps use UTC; the details page displays UTC times.
+
+ZIP imports keep each checker's whole directory, including helper modules and
+data files. Use `checker.py` or `check.py` as the entry point, or set `"script"`
+to a filename in `metadata.json` when the directory has multiple scripts. A
+single Python file is also recognized. Imports validate the entire batch before
+committing, with limits of 500 archive entries and 32 MB expanded size. Uploads
+are limited to 16 MB. Invalid forms keep entered text and environment values;
+select the upload again after correcting an error.
+
+Missing imported modules are installed before execution, with a separate
+120 second installation timeout. These packages persist in the uploads volume.
+Some Python import names differ from their package names; common aliases are
+handled, but custom dependencies should be added to `pyproject.toml` and the
+exported `requirements.txt` before rebuilding. Uploads execute as the container
+user and are intended for trusted operators.
 
 ## Validation
 
@@ -87,6 +112,8 @@ node --test tests/dashboard.test.cjs
 ```
 
 The dashboard refreshes every 30 seconds while visible. Summary cards, filters,
-and connection status update together. Toggle and delete actions require POST
+and connection status update together. New and removed checkers update the table
+without clearing filters; a first checker added to the empty dashboard reloads it.
+Success rate excludes checkers that have not run yet. Toggle and delete actions require POST
 forms with a session CSRF token. Bulk ZIP imports validate paths, expanded size,
 metadata, and scripts before committing the batch.

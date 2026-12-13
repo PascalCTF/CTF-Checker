@@ -16,15 +16,17 @@ services:
     restart: unless-stopped
 
   web:
+    image: ctf-checker:local
     build: .
     ports:
       - "127.0.0.1:37235:5000"
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/ctf_checkers
-      SESSION_SECRET: your-secret-key-change-in-production
+      SESSION_SECRET: ${SESSION_SECRET:-dev-secret-key-change-in-production}
       FLAG_PREFIX: pascalCTF
       APPLICATION_ROOT: ${APPLICATION_ROOT:-/}
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-0}
+      PYTHONUSERBASE: /app/uploads/.python
     volumes:
       - uploads:/app/uploads
     depends_on:
@@ -36,6 +38,23 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    restart: unless-stopped
+
+  scheduler:
+    image: ctf-checker:local
+    build: .
+    command: ["python", "src/run_scheduler.py"]
+    init: true
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/ctf_checkers
+      FLAG_PREFIX: pascalCTF
+      PYTHONUSERBASE: /app/uploads/.python
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      web:
+        condition: service_healthy
+    stop_grace_period: 3m
     restart: unless-stopped
 
 volumes:

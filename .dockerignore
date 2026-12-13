@@ -1,0 +1,11 @@
+.git
+.venv
+.agents
+.codex
+.aws
+__pycache__
+**/__pycache__
+uploads
+instance
+.env
+*.log

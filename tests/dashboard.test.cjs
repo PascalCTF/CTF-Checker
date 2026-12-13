@@ -5,7 +5,7 @@ const fs = require('node:fs');
 
 function dashboard(fetch) {
     const elements = Object.fromEntries(['refresh-state', 'last-update', 'total-count', 'active-count', 'success-rate'].map(id => [id, {
-        textContent: '', classList: {add() {}, remove() {}}
+        textContent: '', classList: {add() {}, remove() {}, toggle() {}}
     }]));
     const intervals = new Map();
     let next = 1;
@@ -70,4 +70,19 @@ test('overlapping refreshes share one in-flight request', async () => {
     assert.equal(requests, 1);
     release({ok: true, json: async () => ({checkers: [], server_time: null})});
     await pending;
+});
+
+test('invalid scheduler timestamps do not display NaN', async () => {
+    const {context, elements} = dashboard(async () => ({
+        ok: true, json: async () => ({checkers: [], server_time: 'invalid', polled_at: 'invalid'})
+    }));
+    await context.refreshStatus();
+    assert.equal(elements['last-update'].textContent, 'Not reported yet');
+    assert.match(elements['refresh-state'].textContent, /^Updated/);
+});
+
+test('an unrelated server response shows a connection error', async () => {
+    const {context, elements} = dashboard(async () => ({ok: true, json: async () => ({other: 'application'})}));
+    await context.refreshStatus();
+    assert.match(elements['refresh-state'].textContent, /Connection lost/);
 });

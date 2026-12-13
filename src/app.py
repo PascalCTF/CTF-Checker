@@ -5,6 +5,7 @@ from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.engine import make_url
 from werkzeug.middleware.proxy_fix import ProxyFix
+from urls import url_for
 
 logging.basicConfig(level=logging.INFO)
 
@@ -14,6 +15,7 @@ class Base(DeclarativeBase):
 db = SQLAlchemy(model_class=Base)
 
 app = Flask(__name__, template_folder='../templates', static_folder='../static')
+app.jinja_env.globals['url_for'] = url_for
 app.secret_key = os.environ.get("SESSION_SECRET", "dev-secret-key-change-in-production")
 # Accept forwarding headers only when deployed behind a trusted reverse proxy.
 proxy_headers = int(os.environ.get("TRUST_PROXY_HEADERS", "0"))
@@ -24,6 +26,7 @@ application_root = "/" + os.environ.get("APPLICATION_ROOT", "").strip("/")
 app.config["APPLICATION_ROOT"] = application_root
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_NAME"] = "ctf_checker_session"
 
 class PrefixMiddleware:
     """Mount at a configured prefix, also allowing local health checks."""
@@ -59,19 +62,6 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
 with app.app_context():
     import models
-    try:
-        db.create_all()
-        logging.info("Database tables created")
-    except Exception as e:
-        logging.warning(f"Table creation skipped (likely already exists): {e}")
-
-    try:
-        if not models.ServerState.query.filter_by(key='last_run_time').first():
-            from datetime import datetime
-            initial_state = models.ServerState(key='last_run_time', value=None)
-            db.session.add(initial_state)
-            db.session.commit()
-    except Exception as e:
-        logging.warning(f"Initial state creation skipped: {e}")
-        db.session.rollback()
+    db.create_all()
+    logging.info("Database tables ready")
 
